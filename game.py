@@ -1,4 +1,5 @@
-"""Модель игры. Один вызов step продвигает мир на фиксированный шаг."""
+"""Игровая логика: движение объектов, стрельба и столкновения."""
+
 import math
 import random
 from dataclasses import dataclass
@@ -8,23 +9,22 @@ import settings as cfg
 
 @dataclass
 class Body:
-    """Положение, скорость и ориентация объекта в тороидальном мире."""
-
+    """Общий движущийся объект игрового мира."""
     x: float
     y: float
-    vx: float = 0
-    vy: float = 0
-    angle: float = 0
-    spin: float = 0
+    vx: float = 0.0
+    vy: float = 0.0
+    angle: float = 0.0
+    spin: float = 0.0
 
-    def move(self):
-        """Продвинуть объект, сохраняя скорость при переходе через край."""
-        self.x = (self.x + self.vx * cfg.STEP) % cfg.WIDTH
-        self.y = (self.y + self.vy * cfg.STEP) % cfg.HEIGHT
-        self.angle = (self.angle + self.spin * cfg.STEP) % math.tau
+    def move(self, dt):
+        """Перемещает объект; при выходе за край возвращает его с другой стороны."""
+        self.x = (self.x + self.vx * dt) % cfg.WIDTH
+        self.y = (self.y + self.vy * dt) % cfg.HEIGHT
+        self.angle = (self.angle + self.spin * dt) % math.tau
 
     def distance(self, other):
-        """Вычислить кратчайшее расстояние с учётом обоих швов поля."""
+        """Находит кратчайшее расстояние между объектами с учётом краёв экрана."""
         dx = (self.x - other.x + cfg.WIDTH / 2) % cfg.WIDTH - cfg.WIDTH / 2
         dy = (self.y - other.y + cfg.HEIGHT / 2) % cfg.HEIGHT - cfg.HEIGHT / 2
         return math.hypot(dx, dy)
@@ -32,111 +32,139 @@ class Body:
 
 @dataclass
 class Missile(Body):
-    """Ракета, которая исчезает по окончании времени полёта."""
-
-    remaining: float = cfg.SHOT_TIME
+    """Ракета с ограниченным временем существования."""
+    remaining: float = cfg.SHOT_LIFETIME
 
 
 @dataclass
 class Blast:
-    """Координаты взрыва и время с начала его анимации."""
-
+    """Данные для отображения взрыва."""
     x: float
     y: float
-    age: float = 0
+    age: float = 0.0
 
 
 class Game:
-    """Управляет раундом, движением, попаданиями и возрождением."""
+    """Хранит состояние раунда и обновляет игровую физику."""
 
     def __init__(self):
-        """Подготовить начальные показания и показать заставку."""
         self.start()
         self.active = False
 
     def start(self):
-        """Сбросить счёт, запас кораблей и объекты нового раунда."""
+        """Начинает новый раунд и сбрасывает счётчики."""
         self.active = True
-        self.score, self.lives = 0, cfg.LIVES
+        self.score = 0
+        self.lives = cfg.LIVES
         self.ship = Body(cfg.WIDTH / 2, cfg.HEIGHT / 2)
-        self.rocks, self.shots, self.blasts = [], [], []
-        self.spawn_in, self.reload = 0, 0
+        self.rocks = []
+        self.shots = []
+        self.blasts = []
+        self.spawn_timer = 0.0
+        self.reload_timer = 0.0
+        for _ in range(cfg.START_ASTEROIDS):
+            self.spawn_rock()
 
-    def spawn(self):
-        """Добавить астероид со случайной скоростью вдали от корабля."""
-        rock = Body(random.randrange(cfg.WIDTH), random.randrange(cfg.HEIGHT))
-        if rock.distance(self.ship) < cfg.SAFE_DISTANCE:
-            return
-        direction = random.random() * math.tau
-        speed = random.uniform(*cfg.ROCK_SPEED)
-        rock.vx, rock.vy = speed * math.cos(direction), speed * math.sin(direction)
-        rock.angle = random.random() * math.tau
-        rock.spin = random.uniform(-cfg.SPIN, cfg.SPIN)
-        self.rocks.append(rock)
+    def spawn_rock(self, force=False):
+        """Создаёт астероид со случайными координатами, скоростью и вращением."""
+        for _ in range(30):
+            rock = Body(random.randrange(cfg.WIDTH), random.randrange(cfg.HEIGHT))
+            if force or rock.distance(self.ship) >= cfg.SAFE_DISTANCE:
+                direction = random.random() * math.tau
+                speed = random.uniform(cfg.ROCK_SPEED_MIN, cfg.ROCK_SPEED_MAX)
+                rock.vx = math.cos(direction) * speed
+                rock.vy = math.sin(direction) * speed
+                rock.angle = random.random() * math.tau
+                rock.spin = random.uniform(-cfg.ROCK_SPIN, cfg.ROCK_SPIN)
+                self.rocks.append(rock)
+                return
 
-    def pilot(self, keys):
-        """Применить вращение, тягу или торможение и команду выстрела."""
-        ship = self.ship
-        ship.spin = cfg.TURN * (('Right' in keys) - ('Left' in keys))
-        ship.angle = (ship.angle + ship.spin * cfg.STEP) % math.tau
-        ship.spin = 0
-        dx, dy = math.cos(ship.angle), math.sin(ship.angle)
-        if 'Up' in keys:
-            ship.vx += cfg.ACCEL * cfg.STEP * dx
-            ship.vy += cfg.ACCEL * cfg.STEP * dy
-            factor = max(1, math.hypot(ship.vx, ship.vy) / cfg.MAX_SPEED)
-            ship.vx /= factor
-            ship.vy /= factor
+    def control_ship(self, keys, dt):
+        """Поворачивает корабль, разгоняет его и выпускает ракеты."""
+        if keys[pygame_key("left")]:
+            self.ship.angle -= math.radians(cfg.TURN_SPEED) * dt
+        if keys[pygame_key("right")]:
+            self.ship.angle += math.radians(cfg.TURN_SPEED) * dt
+
+        dx = math.cos(self.ship.angle)
+        dy = math.sin(self.ship.angle)
+
+        if keys[pygame_key("up")]:
+            self.ship.vx += dx * cfg.ACCELERATION * dt
+            self.ship.vy += dy * cfg.ACCELERATION * dt
+            speed = math.hypot(self.ship.vx, self.ship.vy)
+            if speed > cfg.MAX_SPEED:
+                scale = cfg.MAX_SPEED / speed
+                self.ship.vx *= scale
+                self.ship.vy *= scale
         else:
-            ship.vx *= math.exp(-cfg.DRAG * cfg.STEP)
-            ship.vy *= math.exp(-cfg.DRAG * cfg.STEP)
-            if math.hypot(ship.vx, ship.vy) < cfg.STOP:
-                ship.vx = ship.vy = 0
-        ship.move()
-        self.reload -= cfg.STEP
-        if 'space' in keys and self.reload <= 0:
-            self.shots.append(Missile(ship.x + cfg.NOSE * dx,
-                                      ship.y + cfg.NOSE * dy,
-                                      cfg.SHOT_SPEED * dx, cfg.SHOT_SPEED * dy))
-            self.reload = cfg.RELOAD
+            damping = math.exp(-cfg.DRAG * dt)
+            self.ship.vx *= damping
+            self.ship.vy *= damping
 
-    def collide(self):
-        """Разрешить попадания ракет, затем одну потерю корабля за шаг."""
+        self.ship.move(dt)
+
+        self.reload_timer -= dt
+        if keys[pygame_key("space")] and self.reload_timer <= 0:
+            self.shots.append(Missile(
+                self.ship.x + dx * cfg.SHIP_RADIUS,
+                self.ship.y + dy * cfg.SHIP_RADIUS,
+                self.ship.vx + dx * cfg.SHOT_SPEED,
+                self.ship.vy + dy * cfg.SHOT_SPEED,
+            ))
+            self.reload_timer = cfg.RELOAD_TIME
+
+    def check_collisions(self):
+        """Проверяет попадания ракет и столкновения корабля с астероидами."""
         for shot in self.shots[:]:
-            for rock in self.rocks:
-                if shot.distance(rock) <= cfg.SHOT_R + cfg.ROCK_R:
+            for rock in self.rocks[:]:
+                if shot.distance(rock) <= cfg.SHOT_RADIUS + cfg.ROCK_RADIUS:
                     self.rocks.remove(rock)
                     self.shots.remove(shot)
                     self.blasts.append(Blast(rock.x, rock.y))
                     self.score += 1
                     break
-        for rock in self.rocks:
-            if self.ship.distance(rock) <= cfg.SHIP_R + cfg.ROCK_R:
-                self.blasts.append(Blast(rock.x, rock.y))
+
+        for rock in self.rocks[:]:
+            if self.ship.distance(rock) <= cfg.SHIP_RADIUS + cfg.ROCK_RADIUS:
                 self.rocks.remove(rock)
-                if self.lives == 0:
+                self.blasts.append(Blast(rock.x, rock.y))
+                self.lives -= 1
+                if self.lives < 0:
+                    self.lives = 0
                     self.active = False
                 else:
-                    self.lives -= 1
                     self.ship = Body(cfg.WIDTH / 2, cfg.HEIGHT / 2)
                 break
 
-    def step(self, keys):
-        """Обновить физику и таймеры во время активного раунда."""
+    def step(self, keys, dt):
+        """Выполняет один кадр игровой логики."""
         if not self.active:
             return
-        self.spawn_in -= cfg.STEP
-        if self.spawn_in <= 0:
-            self.spawn()
-            self.spawn_in = cfg.SPAWN
-        self.pilot(keys)
+
+        self.spawn_timer -= dt
+        if self.spawn_timer <= 0:
+            self.spawn_rock()
+            self.spawn_timer = cfg.SPAWN_INTERVAL
+
+        self.control_ship(keys, dt)
+
         for rock in self.rocks:
-            rock.move()
+            rock.move(dt)
         for shot in self.shots:
-            shot.move()
-            shot.remaining -= cfg.STEP
-        self.shots = [s for s in self.shots if s.remaining > 0]
+            shot.move(dt)
+            shot.remaining -= dt
+        self.shots = [shot for shot in self.shots if shot.remaining > 0]
+
         for blast in self.blasts:
-            blast.age += cfg.STEP
-        self.blasts = [b for b in self.blasts if b.age < cfg.BLAST_TIME]
-        self.collide()
+            blast.age += dt
+        self.blasts = [blast for blast in self.blasts if blast.age < cfg.BLAST_TIME]
+
+        self.check_collisions()
+
+
+# Клавиши хранятся в словаре Pygame; эта функция позволяет не импортировать
+# Pygame в модуль игровой логики и оставить его независимым от графики.
+def pygame_key(name):
+    """Возвращает строковый идентификатор клавиши для словаря управления."""
+    return name

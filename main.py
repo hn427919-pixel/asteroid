@@ -1,142 +1,142 @@
-"""Окно Tkinter, загрузка спрайтов, обработка ввода и отрисовка."""
+"""Графическая часть игры «Астероиды» на библиотеке Pygame."""
+
 import math
-from pathlib import Path
-from time import monotonic
-import tkinter as tk
+import random
+import pygame
 
 import settings as cfg
 from game import Game
 
-ASSETS = Path(__file__).resolve().parent / 'assets'
+
+BACKGROUND = (5, 10, 24)
+WHITE = (235, 245, 255)
+MINT = (110, 235, 205)
+ORANGE = (255, 190, 90)
+ROCK_COLOR = (155, 170, 190)
 
 
-def tiles(name):
-    """Разрезать горизонтальный GIF-атлас на квадратные кадры."""
-    sheet = tk.PhotoImage(file=str(ASSETS / (name + '.gif')))
-    size = sheet.height()
-    frames = []
-    for left in range(0, sheet.width(), size):
-        tile = tk.PhotoImage(width=size, height=size)
-        tile.tk.call(str(tile), 'copy', str(sheet), '-from',
-                     left, 0, left + size, size, '-to', 0, 0)
-        frames.append(tile)
-    return frames
+def draw_ship(screen, ship, thrust=False):
+    """Рисует корабль в соответствии с его углом поворота."""
+    angle = ship.angle
+    forward = (math.cos(angle), math.sin(angle))
+    side = (-math.sin(angle), math.cos(angle))
+    nose = (ship.x + forward[0] * 19, ship.y + forward[1] * 19)
+    rear_left = (ship.x - forward[0] * 13 + side[0] * 11,
+                 ship.y - forward[1] * 13 + side[1] * 11)
+    rear_right = (ship.x - forward[0] * 13 - side[0] * 11,
+                  ship.y - forward[1] * 13 - side[1] * 11)
+    points = [nose, rear_left, rear_right]
+    pygame.draw.polygon(screen, WHITE, points, 2)
+    if thrust:
+        flame = (ship.x - forward[0] * 25, ship.y - forward[1] * 25)
+        pygame.draw.line(screen, ORANGE, rear_left, flame, 3)
+        pygame.draw.line(screen, ORANGE, rear_right, flame, 3)
 
 
-class Window:
-    """Связывает модель с Canvas и циклом событий Tk."""
-
-    def __init__(self, root):
-        """Создать сцену и зарегистрировать обработчики мыши и клавиш."""
-        root.title('Астероиды')
-        root.resizable(False, False)
-        self.canvas = tk.Canvas(root, width=cfg.WIDTH, height=cfg.HEIGHT,
-                                bg='#09121e', highlightthickness=0)
-        self.canvas.pack()
-        self.game = Game()
-        self.keys = set()
-        self.sprites = {s: tiles(s) for s in ('rock', 'ship', 'thrust', 'blast')}
-        self.space = tk.PhotoImage(file=str(ASSETS / 'space.gif'))
-        self.belt = tk.PhotoImage(file=str(ASSETS / 'belt.gif'))
-        self.canvas.create_image(0, 0, image=self.space, anchor='nw')
-        self.belts = [self.canvas.create_image(x, 0, image=self.belt, anchor='nw')
-                      for x in (0, cfg.WIDTH)]
-        self.offset = self.lag = 0
-        self.last = monotonic()
-        self.canvas.bind('<Button-1>', self.click)
-        root.bind('<KeyPress>', lambda e: self.keys.add(e.keysym))
-        root.bind('<KeyRelease>', lambda e: self.keys.discard(e.keysym))
-        root.bind('<FocusOut>', lambda e: self.keys.clear())
-        self.tick()
-
-    def click(self, event):
-        """Начать игру только при щелчке внутри прямоугольника заставки."""
-        inside = (abs(event.x - cfg.WIDTH / 2) <= cfg.CARD_W / 2
-                  and abs(event.y - cfg.HEIGHT / 2) <= cfg.CARD_H / 2)
-        if inside and not self.game.active:
-            self.keys.clear()
-            self.game.start()
-            self.canvas.focus_set()
-
-    def wrapped(self, x, y, image):
-        """Показать спрайт и его видимые части за противоположными краями."""
-        dx = [x]
-        dy = [y]
-        if x < image.width() / 2:
-            dx.append(x + cfg.WIDTH)
-        elif x > cfg.WIDTH - image.width() / 2:
-            dx.append(x - cfg.WIDTH)
-        if y < image.height() / 2:
-            dy.append(y + cfg.HEIGHT)
-        elif y > cfg.HEIGHT - image.height() / 2:
-            dy.append(y - cfg.HEIGHT)
-        for cx in dx:
-            for cy in dy:
-                self.canvas.create_image(cx, cy, image=image, tags='frame')
-
-    def body(self, obj, name):
-        """Выбрать ракурс по направлению объекта и нарисовать спрайт."""
-        frames = self.sprites[name]
-        index = round(obj.angle * len(frames) / math.tau) % len(frames)
-        self.wrapped(obj.x, obj.y, frames[index])
-
-    def label(self, x, y, value, size, color, anchor='center'):
-        """Вывести текст поверх фона или панели."""
-        self.canvas.create_text(x, y, text=value, fill=color, anchor=anchor,
-                                font=('Helvetica', size, 'bold'), tags='frame')
-
-    def splash(self):
-        """Нарисовать активную карточку начала или повторного запуска."""
-        x, y = cfg.WIDTH / 2, cfg.HEIGHT / 2
-        self.canvas.create_rectangle(
-            x - cfg.CARD_W / 2, y - cfg.CARD_H / 2,
-            x + cfg.CARD_W / 2, y + cfg.CARD_H / 2,
-            fill='#101f30', outline='#61afad', tags='frame')
-        self.label(x, y - 36, 'АСТЕРОИДЫ', 36, '#e0f6f0')
-        prompt = 'Начать заново' if self.game.lives == 0 else 'Начать полёт'
-        self.label(x, y + 15, prompt + '  ·  щелчок мышью', 15, '#83e6cf')
-        self.label(x, y + 55, '← →  поворот     ↑  тяга     Пробел  выстрел',
-                   11, '#a5b9c5')
-
-    def draw(self):
-        """Обновить фон, объекты, заставку и счётчики."""
-        c, game = self.canvas, self.game
-        c.delete('frame')
-        for index, belt in enumerate(self.belts):
-            c.coords(belt, index * cfg.WIDTH - self.offset, 0)
-        if game.active:
-            self.body(game.ship, 'thrust' if 'Up' in self.keys else 'ship')
-            for rock in game.rocks:
-                self.body(rock, 'rock')
-            for shot in game.shots:
-                r = cfg.SHOT_R
-                c.create_oval(shot.x-r, shot.y-r, shot.x+r, shot.y+r,
-                              fill='#ffcb75', outline='', tags='frame')
-            frames = self.sprites['blast']
-            for blast in game.blasts:
-                index = int(blast.age / cfg.BLAST_TIME * len(frames))
-                self.wrapped(blast.x, blast.y, frames[index])
-        else:
-            self.splash()
-        self.label(24, 26, f'ЖИЗНИ   {game.lives}', 13, '#9ee5d4', 'w')
-        self.label(cfg.WIDTH - 24, 26, f'ОЧКИ   {game.score:03d}', 13,
-                   '#eef3ef', 'e')
-
-    def tick(self):
-        """Продвигать модель фиксированными шагами между кадрами Tk."""
-        now = monotonic()
-        elapsed = min(now - self.last, 0.2)
-        self.last = now
-        self.lag += elapsed
-        self.offset = (self.offset + elapsed * cfg.BELT_SPEED) % cfg.WIDTH
-        while self.lag >= cfg.STEP:
-            self.game.step(self.keys)
-            self.lag -= cfg.STEP
-        self.draw()
-        self.canvas.after(cfg.REFRESH_MS, self.tick)
+def draw_rock(screen, rock):
+    """Рисует многоугольный астероид с небольшими неровностями."""
+    points = []
+    for i in range(10):
+        angle = rock.angle + i * math.tau / 10
+        radius = cfg.ROCK_RADIUS * (0.78 + 0.18 * math.sin(i * 12.3))
+        points.append((rock.x + math.cos(angle) * radius,
+                       rock.y + math.sin(angle) * radius))
+    pygame.draw.polygon(screen, ROCK_COLOR, points, 2)
 
 
-if __name__ == '__main__':
-    window = tk.Tk()
-    Window(window)
-    window.mainloop()
+def draw_wrapped(screen, draw_function, obj, radius):
+    """Рисует объект также у противоположного края, если он рядом с границей."""
+    xs = [obj.x]
+    ys = [obj.y]
+    if obj.x < radius:
+        xs.append(obj.x + cfg.WIDTH)
+    elif obj.x > cfg.WIDTH - radius:
+        xs.append(obj.x - cfg.WIDTH)
+    if obj.y < radius:
+        ys.append(obj.y + cfg.HEIGHT)
+    elif obj.y > cfg.HEIGHT - radius:
+        ys.append(obj.y - cfg.HEIGHT)
+
+    original_x, original_y = obj.x, obj.y
+    for x in xs:
+        for y in ys:
+            obj.x, obj.y = x, y
+            draw_function(screen, obj)
+    obj.x, obj.y = original_x, original_y
+
+
+def draw_game(screen, game, font, small_font, stars):
+    """Отображает фон, игровые объекты, счёт и стартовое меню."""
+    screen.fill(BACKGROUND)
+    for star in stars:
+        pygame.draw.circle(screen, (95, 115, 145), star, 1)
+
+    if game.active:
+        draw_wrapped(screen, lambda s, obj: draw_ship(s, obj, pygame.key.get_pressed()[pygame.K_UP]),
+                     game.ship, cfg.SHIP_RADIUS + 8)
+        for rock in game.rocks:
+            draw_wrapped(screen, draw_rock, rock, cfg.ROCK_RADIUS)
+        for shot in game.shots:
+            pygame.draw.circle(screen, ORANGE, (int(shot.x), int(shot.y)), cfg.SHOT_RADIUS)
+        for blast in game.blasts:
+            progress = blast.age / cfg.BLAST_TIME
+            radius = int(5 + progress * 28)
+            color = (255, max(80, int(220 * (1 - progress))), 80)
+            pygame.draw.circle(screen, color, (int(blast.x), int(blast.y)), radius, 2)
+    else:
+        panel = pygame.Rect(150, 175, cfg.WIDTH - 300, 210)
+        pygame.draw.rect(screen, (15, 30, 48), panel, border_radius=12)
+        pygame.draw.rect(screen, MINT, panel, 2, border_radius=12)
+        title = font.render("ASTEROIDS", True, WHITE)
+        message = small_font.render("Нажми ENTER, чтобы начать игру", True, MINT)
+        controls = small_font.render("← → поворот   ↑ двигатель   ПРОБЕЛ выстрел", True, WHITE)
+        screen.blit(title, title.get_rect(center=(cfg.WIDTH / 2, 235)))
+        screen.blit(message, message.get_rect(center=(cfg.WIDTH / 2, 300)))
+        screen.blit(controls, controls.get_rect(center=(cfg.WIDTH / 2, 345)))
+
+    lives_text = small_font.render(f"ЖИЗНИ: {game.lives}", True, MINT)
+    score_text = small_font.render(f"СЧЁТ: {game.score:03d}", True, WHITE)
+    screen.blit(lives_text, (20, 18))
+    screen.blit(score_text, (cfg.WIDTH - score_text.get_width() - 20, 18))
+
+
+def main():
+    """Создаёт окно Pygame и запускает главный игровой цикл."""
+    pygame.init()
+    screen = pygame.display.set_mode((cfg.WIDTH, cfg.HEIGHT))
+    pygame.display.set_caption("Астероиды — Pygame")
+    clock = pygame.time.Clock()
+    font = pygame.font.SysFont("arial", 42, bold=True)
+    small_font = pygame.font.SysFont("arial", 19)
+    stars = [(random.randrange(cfg.WIDTH), random.randrange(cfg.HEIGHT))
+             for _ in range(100)]
+    game = Game()
+    running = True
+
+    while running:
+        dt = min(clock.tick(cfg.FPS) / 1000, 0.05)
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    running = False
+                elif event.key == pygame.K_RETURN and not game.active:
+                    game.start()
+
+        keys = {
+            "left": pygame.key.get_pressed()[pygame.K_LEFT],
+            "right": pygame.key.get_pressed()[pygame.K_RIGHT],
+            "up": pygame.key.get_pressed()[pygame.K_UP],
+            "space": pygame.key.get_pressed()[pygame.K_SPACE],
+        }
+        game.step(keys, dt)
+        draw_game(screen, game, font, small_font, stars)
+        pygame.display.flip()
+
+    pygame.quit()
+
+
+if __name__ == "__main__":
+    main()
